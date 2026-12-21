@@ -585,7 +585,10 @@ def patch-nu-118 [repository: string] {
             replace-source 'src/commands/wrap_with.rs' r#'Value::date(date, Span::test_data())'# r#'Value::date(nu_protocol::DateTime::from_unix_timestamp(date.timestamp(), date.timestamp_subsec_nanos(), nu_protocol::jiff::tz::Offset::from_seconds(date.offset().local_minus_utc()).expect("chrono offset is in range")).unwrap(), Span::test_data())'#
         }
         'jxy-s/nu_plugin_windows' => {
-            open Cargo.toml | update dependencies.chrono.features { append 'clock' | uniq } | save -f Cargo.toml
+            replace-source 'src/cert/win32.rs' r#'use chrono::Utc;
+'# ''
+            replace-source 'src/cert/win32.rs' 'Utc::now() > dt' 'nu_protocol::DateTime::now_utc() > dt'
+            replace-source 'src/net/mod.rs' 'chrono::Utc::now().timestamp()' 'nu_protocol::DateTime::now_utc().unix_seconds()'
             replace-source 'src/complete.rs' r#'if let Some(expr) = call.call.get_flag_expr(long) {
         return extract_expr_string(expr, false, 0);
     }
@@ -609,11 +612,11 @@ def patch-nu-118 [repository: string] {
             replace-source 'src/pe/parse.rs' r#'use chrono::{DateTime, FixedOffset, Utc};
 '# r#''#
             replace-source 'src/pe/parse.rs' r#'DateTime::<Utc>::from_timestamp(ts as i64, 0)'# r#'nu_protocol::DateTime::from_unix_timestamp(ts as i64, 0, nu_protocol::jiff::tz::Offset::UTC)'#
-            replace-source 'src/pe/parse.rs' r#'dt.with_timezone(&FixedOffset::east_opt(0).unwrap())'# r#'dt'#
+            replace-source 'src/pe/parse.rs' 'Value::date(dt.with_timezone(&FixedOffset::east_opt(0).unwrap()), span)' 'Value::date(dt, span)'
             replace-source 'src/win_util.rs' r#'use chrono::{DateTime, FixedOffset, Utc};
 '# r#''#
             replace-source 'src/win_util.rs' r#'DateTime::<Utc>::from_timestamp(total_secs, nanos)'# r#'nu_protocol::DateTime::from_unix_timestamp(total_secs, nanos, nu_protocol::jiff::tz::Offset::UTC)'#
-            replace-source 'src/win_util.rs' r#'dt.with_timezone(&FixedOffset::east_opt(0).unwrap())'# r#'dt'#
+            replace-source 'src/win_util.rs' 'Value::date(dt.with_timezone(&FixedOffset::east_opt(0).unwrap()), span)' 'Value::date(dt, span)'
             replace-source 'src/win_util.rs' r#'assert_eq!(dt.timestamp(), 0);'# r#'assert_eq!(dt.unix_seconds(), 0);'#
             replace-source 'src/net/mod.rs' r#'chrono::DateTime::from_timestamp(secs as i64, 0)'# r#'nu_protocol::DateTime::from_unix_timestamp(secs as i64, 0, nu_protocol::jiff::tz::Offset::UTC)'#
             replace-source 'src/net/mod.rs' r#'Value::date(dt.fixed_offset(), span)'# r#'Value::date(dt, span)'#
