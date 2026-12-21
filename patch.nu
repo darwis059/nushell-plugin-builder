@@ -502,6 +502,71 @@ def main [repository: string plugin_ver: string do_patch: bool] {
 # Compatibility changes for the Nushell 0.118 plugin API.
 def patch-nu-118 [repository: string] {
     match $repository {
+        'fdncred/nu_plugin_query_git' => {
+            replace-source 'src/nushell_render.rs' r#'use chrono::{TimeZone, Utc};
+'# r#''#
+            replace-source 'src/nushell_render.rs' r#'let timestamp = date_time * 1_000_000_000;
+                        let dt = Utc.timestamp_nanos(timestamp);
+                        rec.insert(column_name, NuValue::test_date(dt.into()));'# r#'let date = nu_protocol::DateTime::from_unix_timestamp(
+                            date_time, 0, nu_protocol::jiff::tz::Offset::UTC,
+                        );
+                        let value = date.map_or_else(
+                            || NuValue::nothing(nu_protocol::Span::test_data()),
+                            NuValue::test_date,
+                        );
+                        rec.insert(column_name, value);'#
+        }
+        'kiil/nu_plugin_feeds' => {
+            open Cargo.toml | upsert dependencies.chrono {version: '0.4', default-features: false, features: ['std']} | save -f Cargo.toml
+            replace-source 'src/main.rs' r#'fn feed_to_value(feed: Feed, span: Span) -> Value {'# r#'fn nushell_date(date: chrono::DateTime<chrono::FixedOffset>) -> Option<nu_protocol::DateTime> {
+    let offset = nu_protocol::jiff::tz::Offset::from_seconds(date.offset().local_minus_utc()).ok()?;
+    nu_protocol::DateTime::from_unix_timestamp(date.timestamp(), date.timestamp_subsec_nanos(), offset)
+}
+
+fn feed_date(date: chrono::DateTime<chrono::FixedOffset>, span: Span) -> Value {
+    nushell_date(date).map_or_else(
+        || Value::string(date.to_rfc3339(), span),
+        |date| Value::date(date, span),
+    )
+}
+
+fn feed_to_value(feed: Feed, span: Span) -> Value {'#
+            replace-source 'src/main.rs' r#'Value::date(feed.updated, span)'# r#'feed_date(feed.updated, span)'#
+            replace-source 'src/main.rs' r#'Value::date(entry.updated, span)'# r#'feed_date(entry.updated, span)'#
+            replace-source 'src/main.rs' r#'Some(dt) => Value::date(dt, span),
+        None => Value::nothing(span),'# r#'Some(dt) => feed_date(dt, span),
+        None => Value::nothing(span),'#
+            replace-source 'src/main.rs' r#'match diligent_date_parser::parse_date(&s) {'# r#'match diligent_date_parser::parse_date(&s).and_then(nushell_date) {'#
+        }
+        'ChristianLemer/nu_plugin_zip' => {
+            replace-source 'src/write.rs' r#'/// Checks that an explicit date fits a zip's range'# r#'/// Converts a Nushell date to a ZIP wall-clock time, discarding its offset.
+pub(crate) fn zip_wall_time(date: nu_protocol::DateTime) -> NaiveDateTime {
+    let parts = date.parts();
+    NaiveDate::from_ymd_opt(parts.year, parts.month as u32, parts.day as u32)
+        .and_then(|day| day.and_hms_nano_opt(
+            parts.hour as u32, parts.minute as u32, parts.second as u32, parts.nanosecond as u32,
+        ))
+        .expect("Nushell date has valid civil time fields")
+}
+
+/// Checks that an explicit date fits a zip's range'#
+            replace-source 'src/zip_create.rs' r#'use crate::write::{check_mtime, Writer};'# r#'use crate::write::{check_mtime, zip_wall_time, Writer};'#
+            replace-source 'src/zip_create.rs' r#'v.as_date()?.naive_local()'# r#'zip_wall_time(v.as_date()?)'#
+            replace-source 'src/to_zip.rs' r#'use crate::write::{check_mtime, Writer};'# r#'use crate::write::{check_mtime, zip_wall_time, Writer};'#
+            replace-source 'src/to_zip.rs' r#'v.as_date()?.naive_local()'# r#'zip_wall_time(v.as_date()?)'#
+            replace-source 'src/to_zip.rs' r#'Some(val.naive_local())'# r#'Some(zip_wall_time(*val))'#
+            replace-source 'src/to_zip.rs' r#'Value::date(given, s())'# r#'Value::date(
+            nu_protocol::DateTime::from_unix_timestamp(
+                given.timestamp(), given.timestamp_subsec_nanos(), nu_protocol::jiff::tz::Offset::UTC,
+            ).expect("date"),
+            s(),
+        )'#
+            replace-source 'src/zip_ls.rs' r#'Value::date(local, span)'# r#'let offset = nu_protocol::jiff::tz::Offset::from_seconds(local.offset().local_minus_utc())
+                .expect("chrono offset is in range");
+            nu_protocol::DateTime::from_unix_timestamp(local.timestamp(), local.timestamp_subsec_nanos(), offset)
+                .map_or_else(|| Value::nothing(span), |date| Value::date(date, span))'#
+            replace-source 'src/zip_ls.rs' r#'modified.naive_local(),'# r#'crate::write::zip_wall_time(modified),'#
+        }
         'yybit/nu_plugin_x509' => {
             replace-source 'src/gen.rs' r#'from_unix_timestamp(val.timestamp())'# r#'from_unix_timestamp(val.unix_seconds())'#
             replace-source 'src/parse.rs' r#'Value::date(chrono::DateTime::from_timestamp(crt.tbs_certificate.validity.not_before.timestamp(), 0).unwrap_or_default().into(), span)'# r#'nu_protocol::DateTime::from_unix_timestamp(crt.tbs_certificate.validity.not_before.timestamp(), 0, nu_protocol::jiff::tz::Offset::UTC).map_or_else(|| Value::nothing(span), |date| Value::date(date, span))'#
