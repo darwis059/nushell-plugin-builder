@@ -650,6 +650,8 @@ def patch-nu-118 [repository: string] {
 
 def replace-source [file: path, old: string, new: string] {
     let source = (open --raw $file | str replace --all "\r\n" "\n")
+    let old = ($old | str replace --all "\r\n" "\n")
+    let new = ($new | str replace --all "\r\n" "\n")
     if (not ($new | is-empty)) and ($source | str contains $new) { return }
     if not ($source | str contains $old) {
         error make {msg: $"Cannot find expected source in ($file): ($old)"}
