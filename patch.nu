@@ -23,7 +23,7 @@ def main [repository: string plugin_ver: string do_patch: bool] {
     let dev_prefix = if $has_workspace_deps { "workspace.dev-dependencies" } else { "dev-dependencies" }
 
     mut patched = $cargo
-    for dep in [nu-plugin nu-protocol nuon nu-path nu-plugin-test-support nu-cmd-lang nu-cmd-base nu-utils nu_plugin_polars nu-color-config] {
+    for dep in [nu-plugin nu-protocol nuon nu-path nu-plugin-test-support nu-cmd-lang nu-cmd-base nu-utils nu_plugin_polars nu-color-config nu-engine] {
         let prefix = if $dep in [nu-plugin-test-support nu-cmd-lang] { $dev_prefix } else { $dep_prefix }
         let dep_path = ($prefix | split row '.' | append $dep | into cell-path)
         let current = ($patched | get -o $dep_path)
@@ -141,7 +141,7 @@ def main [repository: string plugin_ver: string do_patch: bool] {
             { line: 38, text: '' }
         ]
 
-        nu toolbox.nu
+        if $plugin_ver != '0.118.0' { nu toolbox.nu }
     }
 
     # last update 2 years ago
@@ -291,9 +291,7 @@ def main [repository: string plugin_ver: string do_patch: bool] {
     }
     
     if $repository == 'cristianbdg/nu_plugin_cer' {
-        open src\command.rs | lines |
-            update 18 "     fn description(&self) -> &str {" |
-            str join (char nl) | save -f src\command.rs
+        replace-source 'src/command.rs' 'fn usage(&self)' 'fn description(&self)'
     }
 
     if $repository == 'nushell-works/nu_plugin_secret' {
@@ -495,6 +493,168 @@ def main [repository: string plugin_ver: string do_patch: bool] {
             { line: 79, text: "    fn examples(&self) -> Vec<nu_protocol::Example<'_>> {" }
         ]
     }
+
+    if $plugin_ver == '0.118.0' {
+        patch-nu-118 $repository
+    }
+}
+
+# Compatibility changes for the Nushell 0.118 plugin API.
+def patch-nu-118 [repository: string] {
+    match $repository {
+        'yybit/nu_plugin_x509' => {
+            replace-source 'src/gen.rs' r#'from_unix_timestamp(val.timestamp())'# r#'from_unix_timestamp(val.unix_seconds())'#
+            replace-source 'src/parse.rs' r#'Value::date(chrono::DateTime::from_timestamp(crt.tbs_certificate.validity.not_before.timestamp(), 0).unwrap_or_default().into(), span)'# r#'nu_protocol::DateTime::from_unix_timestamp(crt.tbs_certificate.validity.not_before.timestamp(), 0, nu_protocol::jiff::tz::Offset::UTC).map_or_else(|| Value::nothing(span), |date| Value::date(date, span))'#
+            replace-source 'src/parse.rs' r#'Value::date(chrono::DateTime::from_timestamp(crt.tbs_certificate.validity.not_after.timestamp(), 0).unwrap_or_default().into(), span)'# r#'nu_protocol::DateTime::from_unix_timestamp(crt.tbs_certificate.validity.not_after.timestamp(), 0, nu_protocol::jiff::tz::Offset::UTC).map_or_else(|| Value::nothing(span), |date| Value::date(date, span))'#
+        }
+        'cristianbdg/nu_plugin_cer' => {
+            replace-source 'src/certificate.rs' r#'use chrono::DateTime;
+'# r#''#
+            replace-source 'src/certificate.rs' r#'DateTime::from_timestamp(timestamp, 0)
+        .map(|datetime| datetime.into())'# r#'nu_protocol::DateTime::from_unix_timestamp(timestamp, 0, nu_protocol::jiff::tz::Offset::UTC)'#
+            replace-source 'src/command.rs' r#'use chrono::Local;
+'# r#''#
+            replace-source 'src/command.rs' r#'Local::now().into()'# r#'nu_protocol::DateTime::now()'#
+        }
+        'fdncred/nu_plugin_jwalk' => {
+            replace-source 'src/emit.rs' r#'use chrono::{DateTime, Local};
+'# r#''#
+            replace-source 'src/emit.rs' r#'Some(time) => {
+            let dt: DateTime<Local> = time.into();
+            Value::date(dt.into(), span)
+        }'# r#'Some(time) => nu_protocol::DateTime::from_system_time(time)
+            .map_or_else(|| Value::nothing(span), |dt| Value::date(dt, span)),'#
+        }
+        'windtail/nu_plugin_unzip' => {
+            replace-source 'src/lib.rs' r#'Value::date(last_modified.into(),'# r#'Value::date(nu_protocol::DateTime::from_unix_timestamp(last_modified.fixed_offset().timestamp(), last_modified.fixed_offset().timestamp_subsec_nanos(), nu_protocol::jiff::tz::Offset::from_seconds(last_modified.fixed_offset().offset().local_minus_utc()).expect("chrono offset is in range")).unwrap_or_default(),'#
+            replace-source 'src/lib.rs' r#'Value::date(modified.into(),'# r#'Value::date(nu_protocol::DateTime::from_unix_timestamp(modified.fixed_offset().timestamp(), modified.fixed_offset().timestamp_subsec_nanos(), nu_protocol::jiff::tz::Offset::from_seconds(modified.fixed_offset().offset().local_minus_utc()).expect("chrono offset is in range")).unwrap_or_default(),'#
+        }
+        'mrxiaozhuox/nu_plugin_sled' => {
+            replace-source 'src/value.rs' r#'JsonValue::from(val.timestamp())'# r#'JsonValue::from(val.unix_seconds())'#
+        }
+        'dead10ck/nu_plugin_dns' => {
+            replace-source 'src/dns/serde.rs' r#'    use chrono::TimeZone;
+'# r#''#
+            replace-source 'src/dns/serde.rs' r#'let datetime = match chrono::Utc.timestamp_opt(secs, 0) {
+            chrono::LocalResult::None => Err(LabeledError::new("invalid time")
+                .with_label(format!("Invalid time: {}", secs), input_span)),
+            chrono::LocalResult::Single(dt) => Ok(dt),
+            chrono::LocalResult::Ambiguous(dt1, dt2) => Err(LabeledError::new("invalid time")
+                .with_label(
+                    format!(
+                        "Time {} produced ambiguous result: {} vs {}",
+                        secs, dt1, dt2
+                    ),
+                    input_span,
+                )),
+        }?
+        .fixed_offset();'# r#'let datetime = nu_protocol::DateTime::from_unix_timestamp(secs, 0, nu_protocol::jiff::tz::Offset::UTC)
+            .ok_or_else(|| LabeledError::new("invalid time")
+                .with_label(format!("Invalid time: {}", secs), input_span))?;'#
+        }
+        'lizclipse/nu_plugin_ulid' => {
+            replace-source 'src/plugin.rs' r#'use chrono::{DateTime, Local, Utc};
+'# r#''#
+            replace-source 'src/plugin.rs' r#'Some((*val).into())'# r#'Some(val.to_system_time().ok_or_else(|| LabeledError::new("Timestamp is outside the system time range").with_label("Unsupported timestamp", input.span()))?)'#
+            replace-source 'src/plugin.rs' r#'.map(|ts| ts.into()),'# r#'.map(|ts| ts.to_system_time().ok_or_else(|| LabeledError::new("Timestamp is outside the system time range").with_label("Unsupported timestamp", input.span()))).transpose()?,'#
+            replace-source 'src/plugin.rs' r#'Local::now().fixed_offset()'# r#'nu_protocol::DateTime::now()'#
+            replace-source 'src/plugin.rs' r#'let date: DateTime<Utc> = ulid.datetime().into();
+        let date = Value::date(date.fixed_offset(), call.head);'# r#'let date = nu_protocol::DateTime::from_system_time_in_time_zone(ulid.datetime(), &nu_protocol::jiff::tz::TimeZone::UTC)
+            .ok_or_else(|| LabeledError::new("ULID timestamp is out of range").with_label("Unsupported timestamp", input.span()))?;
+        let date = Value::date(date, call.head);'#
+        }
+        'yybit/nu_plugin_compress' => {
+            replace-source 'src/archive/save.rs' r#'use std::time::SystemTime;
+'# r#''#
+            replace-source 'src/archive/save.rs' r#'SystemTime::from(*val)'# r#'val.to_system_time().ok_or_else(|| format!("'{name}' has an unsupported modification time"))?'#
+            replace-source 'src/archive/mod.rs' r#'|d| Value::date(d, span)'# r#'|d| nu_protocol::DateTime::from_unix_timestamp(d.timestamp(), d.timestamp_subsec_nanos(), nu_protocol::jiff::tz::Offset::from_seconds(d.offset().local_minus_utc()).expect("chrono offset is in range")).map_or_else(|| Value::nothing(span), |dt| Value::date(dt, span))'#
+            replace-source 'src/archive/mod.rs' r#'Some(Value::Date { val, .. }) => *val,'# r#'Some(Value::Date { val, .. }) => chrono::DateTime::from_timestamp(val.unix_seconds(), val.parts().nanosecond as u32).and_then(|dt| chrono::FixedOffset::east_opt(val.offset().seconds()).map(|offset| dt.with_timezone(&offset)))
+            .ok_or_else(|| err("'modified' has an unsupported offset".into()))?,'#
+        }
+        'nushell-works/nu_plugin_secret' => {
+            replace-source 'src/commands/contains.rs' r#'secret_date.reveal() == search_date'# r#'nu_protocol::DateTime::from_unix_timestamp(secret_date.reveal().timestamp(), secret_date.reveal().timestamp_subsec_nanos(), nu_protocol::jiff::tz::Offset::from_seconds(secret_date.reveal().offset().local_minus_utc()).expect("chrono offset is in range")) == Some(*search_date)'#
+            replace-source 'src/commands/unwrap.rs' r#'let value = Value::date(revealed, call.head);'# r#'let date = nu_protocol::DateTime::from_unix_timestamp(revealed.timestamp(), revealed.timestamp_subsec_nanos(), nu_protocol::jiff::tz::Offset::from_seconds(revealed.offset().local_minus_utc()).expect("chrono offset is in range"))
+                        .ok_or_else(|| LabeledError::new("Secret date is out of range").with_label("Unsupported date", call.head))?;
+                    let value = Value::date(date, call.head);'#
+            replace-source 'src/commands/wrap.rs' r#'let secret = SecretDate::new(val);'# r#'let val = chrono::DateTime::from_timestamp(val.unix_seconds(), val.parts().nanosecond as u32).and_then(|dt| chrono::FixedOffset::east_opt(val.offset().seconds()).map(|offset| dt.with_timezone(&offset)))
+                            .ok_or_else(|| LabeledError::new("Secret date is out of range").with_label("Unsupported date offset", call.head))?;
+                        let secret = SecretDate::new(val);'#
+            replace-source 'src/commands/wrap_with.rs' r#'let secret = SecretDate::new_with_template(val, template);'# r#'let val = chrono::DateTime::from_timestamp(val.unix_seconds(), val.parts().nanosecond as u32).and_then(|dt| chrono::FixedOffset::east_opt(val.offset().seconds()).map(|offset| dt.with_timezone(&offset)))
+                            .ok_or_else(|| LabeledError::new("Secret date is out of range").with_label("Unsupported date offset", call.head))?;
+                        let secret = SecretDate::new_with_template(val, template);'#
+            replace-source 'src/commands/wrap_with.rs' r#'Value::date(date, Span::test_data())'# r#'Value::date(nu_protocol::DateTime::from_unix_timestamp(date.timestamp(), date.timestamp_subsec_nanos(), nu_protocol::jiff::tz::Offset::from_seconds(date.offset().local_minus_utc()).expect("chrono offset is in range")).unwrap(), Span::test_data())'#
+        }
+        'jxy-s/nu_plugin_windows' => {
+            open Cargo.toml | update dependencies.chrono.features { append 'clock' | uniq } | save -f Cargo.toml
+            replace-source 'src/complete.rs' r#'if let Some(expr) = call.call.get_flag_expr(long) {
+        return extract_expr_string(expr, false, 0);
+    }
+    if let Some(s) = short
+        && let Some(expr) = call.call.get_flag_expr(s)
+    {
+        return extract_expr_string(expr, false, 0);
+    }
+    None'# r#'let flag_expr = |name: &str| {
+        call.call.named_iter().find_map(|(long, short, expr)| {
+            (long.item == name || short.as_ref().is_some_and(|short| short.item == name))
+                .then_some(expr.as_ref())
+                .flatten()
+        })
+    };
+    flag_expr(long).or_else(|| short.and_then(flag_expr))
+        .and_then(|expr| extract_expr_string(expr, false, 0))'#
+            replace-source 'src/evtx/xml.rs' r#'use chrono::{DateTime, FixedOffset};'# r#'use nu_protocol::DateTime;'#
+            replace-source 'src/evtx/xml.rs' r#'Option<DateTime<FixedOffset>>'# r#'Option<DateTime>'#
+            replace-source 'src/evtx/xml.rs' r#'DateTime::parse_from_rfc3339'# r#'DateTime::parse_rfc3339'#
+            replace-source 'src/pe/parse.rs' r#'use chrono::{DateTime, FixedOffset, Utc};
+'# r#''#
+            replace-source 'src/pe/parse.rs' r#'DateTime::<Utc>::from_timestamp(ts as i64, 0)'# r#'nu_protocol::DateTime::from_unix_timestamp(ts as i64, 0, nu_protocol::jiff::tz::Offset::UTC)'#
+            replace-source 'src/pe/parse.rs' r#'dt.with_timezone(&FixedOffset::east_opt(0).unwrap())'# r#'dt'#
+            replace-source 'src/win_util.rs' r#'use chrono::{DateTime, FixedOffset, Utc};
+'# r#''#
+            replace-source 'src/win_util.rs' r#'DateTime::<Utc>::from_timestamp(total_secs, nanos)'# r#'nu_protocol::DateTime::from_unix_timestamp(total_secs, nanos, nu_protocol::jiff::tz::Offset::UTC)'#
+            replace-source 'src/win_util.rs' r#'dt.with_timezone(&FixedOffset::east_opt(0).unwrap())'# r#'dt'#
+            replace-source 'src/win_util.rs' r#'assert_eq!(dt.timestamp(), 0);'# r#'assert_eq!(dt.unix_seconds(), 0);'#
+            replace-source 'src/net/mod.rs' r#'chrono::DateTime::from_timestamp(secs as i64, 0)'# r#'nu_protocol::DateTime::from_unix_timestamp(secs as i64, 0, nu_protocol::jiff::tz::Offset::UTC)'#
+            replace-source 'src/net/mod.rs' r#'Value::date(dt.fixed_offset(), span)'# r#'Value::date(dt, span)'#
+            replace-source 'src/wmi/win32.rs' r#'if let Some(dt) = parse_dmtf_datetime(s) {'# r#'if let Some(dt) = parse_dmtf_datetime(s).and_then(|dt| nu_protocol::DateTime::from_unix_timestamp(dt.timestamp(), dt.timestamp_subsec_nanos(), nu_protocol::jiff::tz::Offset::from_seconds(dt.offset().local_minus_utc()).expect("chrono offset is in range"))) {'#
+        }
+        'punund/nu_plugin_socket' => {
+            replace-source 'src/connect.rs' r#'path_columns: vec![],});'# r#'..PipelineMetadata::default()
+            });'#
+        }
+        'FMotalleb/nu_plugin_qr_maker' => {
+            replace-source 'src/to_qr.rs' r#'fn usage(&self)'# r#'fn description(&self)'#
+            replace-source 'src/main.rs' r#'impl nu_plugin::Plugin for QrPlugin {'# r#'impl nu_plugin::Plugin for QrPlugin {
+    fn version(&self) -> String {
+        env!("CARGO_PKG_VERSION").into()
+    }'#
+        }
+        'Com6235/nu-plugin-http-server' => {
+            open Cargo.toml
+            | upsert dependencies.tokio { version: '1', features: ['full'] }
+            | reject patch.crates-io.tokio
+            | save -f Cargo.toml
+            replace-source 'src/commands/serve.rs' r#'let signal = engine.register_signal_handler(Box::new(move |_| { let _ = tx.clone().send(true); })).unwrap();'# r#'let tx = std::sync::Mutex::new(Some(tx));
+            let signal = engine.register_signal_handler(Box::new(move |_| {
+                if let Ok(mut sender) = tx.lock()
+                    && let Some(sender) = sender.take()
+                {
+                    let _ = sender.send(true);
+                }
+            })).unwrap();'#
+        }
+        _ => {}
+    }
+}
+
+def replace-source [file: path, old: string, new: string] {
+    let source = (open --raw $file | str replace --all "\r\n" "\n")
+    if (not ($new | is-empty)) and ($source | str contains $new) { return }
+    if not ($source | str contains $old) {
+        error make {msg: $"Cannot find expected source in ($file): ($old)"}
+    }
+    $source | str replace --all $old $new | save -f $file
 }
 
 def patch-desc [file] {
